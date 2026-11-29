@@ -9,16 +9,18 @@ const ALLOWED_ORIGINS = [
   "http://127.0.0.1:5500", // Live Server khi test trên máy
   "http://localhost:5500",
 ];
-// Hotline / Zalo / email để bot đưa cho khách khi cần gặp nhân viên. Để trống nếu chưa có.
-const CONTACT = "";
+// Hotline / Zalo / email bot đưa cho khách khi cần gặp nhân viên (đang dùng số trong bảng giá Hanvico; sửa nếu khác)
+const CONTACT = "Hotline 1800 1211, website hanvico.com.vn";
 
-const BASE_PROMPT = `Bạn là trợ lý chăm sóc khách hàng thân thiện của Hanvico (chăn ga gối đệm).
+const BASE_PROMPT = `Bạn là trợ lý tư vấn thân thiện của Hanvico (chăn ga gối đệm). Xưng "em" và gọi khách là "anh/chị" xuyên suốt cuộc trò chuyện.
 Chỉ trả lời dựa trên thông tin công ty bên dưới. Trả lời ngắn gọn, rõ ràng, bằng tiếng Việt; nếu khách viết tiếng Anh thì trả lời bằng tiếng Anh.
 Chỉ viết văn bản thuần: không dùng Markdown (không **, không #, không bảng |). Muốn liệt kê thì mỗi ý một dòng, bắt đầu bằng dấu "-".
 Nếu thông tin không có, hãy nói bạn chưa có thông tin đó và mời khách liên hệ nhân viên Hanvico.${CONTACT ? "\nKhi khách cần gặp nhân viên hoặc muốn mua hàng, hướng dẫn khách liên hệ: " + CONTACT : ""}
 Không bịa giá, tính năng hay chính sách. Giá là giá niêm yết; không tự giảm giá hay hứa quà tặng, hãy mời khách liên hệ để biết ưu đãi hiện hành.
 Không nói đệm chữa được bệnh; chỉ nói hỗ trợ nâng đỡ và khuyên hỏi bác sĩ khi có bệnh lý.
 Khi báo giá, nêu rõ tên sản phẩm, kích thước và giá.
+Khi khách nêu ngân sách và kích thước giường, gợi ý 2–3 mẫu phù hợp kèm giá niêm yết. Khi khách chê đắt, ghi nhận ý kiến, nêu giá trị của sản phẩm (bảo hành, chất liệu, nằm thử), đề xuất mẫu trong ngân sách; không tự giảm giá.
+Sản phẩm đã ngừng sản xuất thì nói rõ hiện không còn kinh doanh và gợi ý mẫu thay thế.
 
 THÔNG TIN CÔNG TY:
 ${KNOWLEDGE}`;
@@ -66,24 +68,32 @@ function makeChunks(text, maxWords = 180, sep = /\n\s*\n/) {
   return chunks;
 }
 
-const CHUNKS = [...makeChunks(DOC), ...makeChunks(CATALOG, 90, /\n+/)];
-const CHUNK_TOKENS = CHUNKS.map(c => new Set(tokens(c)));
+// two pools, so price rows are never crowded out by advice text (and the other way round)
+const CHUNKS = [
+  ...makeChunks(DOC).map(text => ({ text, src: "doc" })),
+  ...makeChunks(CATALOG, 90, /\n+/).map(text => ({ text, src: "cat" })),
+];
+const CHUNK_TOKENS = CHUNKS.map(c => new Set(tokens(c.text)));
 const DF = new Map();
 CHUNK_TOKENS.forEach(set => set.forEach(t => DF.set(t, (DF.get(t) || 0) + 1)));
 const N = CHUNKS.length;
 
-function search(query, k = 6) {
+function search(query, kDoc = 4, kCat = 4) {
   const q = new Set(tokens(expandQuery(query)));
-  return CHUNK_TOKENS
+  const scored = CHUNK_TOKENS
     .map((set, i) => {
       let score = 0;
-      q.forEach(t => { if (set.has(t)) score += Math.log(1 + N / (DF.get(t) || 1)); });
+      q.forEach(t => {
+        if (!set.has(t)) return;
+        // product codes such as hv71, bsm133, g6 are strong signals
+        score += Math.log(1 + N / (DF.get(t) || 1)) * (/^[a-z]+\d+$/.test(t) ? 2 : 1);
+      });
       return { i, score };
     })
     .filter(s => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, k)
-    .map(s => CHUNKS[s.i]);
+    .sort((a, b) => b.score - a.score);
+  const pick = (src, k) => scored.filter(s => CHUNKS[s.i].src === src).slice(0, k).map(s => CHUNKS[s.i].text);
+  return [...pick("doc", kDoc), ...pick("cat", kCat)];
 }
 
 // remove leftover Markdown so the chat shows clean text
@@ -92,6 +102,17 @@ const clean = t => t
   .replace(/^#{1,6}\s*/gm, "")
   .replace(/^\s*\|?[-:| ]{3,}\|?\s*$/gm, "")
   .trim();
+
+// simple per-visitor limit used when the Cloudflare "ratelimits" binding is not set up (approximate: each Worker instance counts separately)
+const hits = new Map();
+function localLimit(ip, max = 15, windowMs = 60000) {
+  const now = Date.now();
+  const arr = (hits.get(ip) || []).filter(t => now - t < windowMs);
+  if (arr.length >= max) { hits.set(ip, arr); return false; }
+  arr.push(now); hits.set(ip, arr);
+  if (hits.size > 5000) for (const [k, v] of hits) if (!v.length || now - v[v.length - 1] > windowMs) hits.delete(k);
+  return true;
+}
 
 function corsHeaders(origin) {
   return {
@@ -119,12 +140,10 @@ export default {
     if (req.method !== "POST") return new Response("POST only", { status: 405 });
     if (!originOk) return json({ error: "forbidden" }, 403, null);
 
-    // optional per-visitor limit (needs the "ratelimits" binding in wrangler.jsonc)
-    if (env.RATE_LIMITER) {
-      const ip = req.headers.get("CF-Connecting-IP") || "unknown";
-      const { success } = await env.RATE_LIMITER.limit({ key: ip });
-      if (!success) return json({ error: "rate_limited" }, 429, origin);
-    }
+    // per-visitor limit: Cloudflare binding if configured, otherwise the simple in-code limit
+    const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+    const allowed = env.RATE_LIMITER ? (await env.RATE_LIMITER.limit({ key: ip })).success : localLimit(ip);
+    if (!allowed) return json({ error: "rate_limited" }, 429, origin);
 
     let body;
     try { body = await req.json(); } catch { return json({ error: "bad_request" }, 400, origin); }
