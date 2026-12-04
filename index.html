@@ -66,7 +66,7 @@
   <div id="log" aria-live="polite"></div>
   <div class="bar">
     <div class="pill">
-      <input id="in" placeholder="Nhắn tin..." autocomplete="off" aria-label="Nhập tin nhắn">
+      <input id="in" placeholder="Nhắn tin..." autocomplete="off" maxlength="1000" aria-label="Nhập tin nhắn">
       <button id="send" disabled>Gửi</button>
     </div>
   </div>
@@ -75,9 +75,17 @@
 <script>
 const API = "https://api.mrnoobyesyes.workers.dev"; // keep the same URL you had before
 const TIMEOUT_MS = 30000;
-const AVATAR_URL = ""; // dán link logo Hanvico (ảnh vuông) vào đây nếu muốn dùng logo thay cho biểu tượng trái tim
+const HOTLINE = "1800 1211";
+const AVATAR_URL = "logo.png"; // đặt file logo.png (ảnh vuông) cạnh index.html; nếu không có file, trang tự dùng biểu tượng trái tim
 const HEART = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
-const avatarHTML = () => AVATAR_URL ? `<img src="${AVATAR_URL}" alt="Hanvico">` : HEART;
+function setAvatar(el) {
+  el.innerHTML = HEART;
+  if (!AVATAR_URL) return;
+  const img = new Image();
+  img.alt = "Hanvico";
+  img.onload = () => { el.innerHTML = ""; el.appendChild(img); };
+  img.src = AVATAR_URL;
+}
 const SUGGESTIONS = ["Đệm lò xo XAVIA giá bao nhiêu?", "Gợi ý đệm giường 1m8 tầm 10 triệu", "Chọn đệm khi bị đau lưng", "Đệm bảo hành bao lâu?", "Gặp nhân viên tư vấn"];
 const history = [];
 const log = document.getElementById("log");
@@ -90,7 +98,7 @@ function addRow(who, text) {
   row.className = "row " + who;
   if (who === "bot") {
     const m = document.createElement("div");
-    m.className = "mini"; m.innerHTML = avatarHTML();
+    m.className = "mini"; setAvatar(m);
     row.appendChild(m);
   }
   const b = document.createElement("div");
@@ -104,7 +112,8 @@ function addRow(who, text) {
 function showTyping() {
   const row = document.createElement("div");
   row.className = "row bot";
-  row.innerHTML = '<div class="mini">' + avatarHTML() + '</div><div class="typing"><span></span><span></span><span></span></div>';
+  row.innerHTML = '<div class="mini"></div><div class="typing"><span></span><span></span><span></span></div>';
+  setAvatar(row.firstChild);
   log.appendChild(row);
   log.scrollTop = log.scrollHeight;
   return row;
@@ -114,11 +123,13 @@ function refreshBtn() { sendBtn.disabled = busy || !input.value.trim(); }
 
 function removeChips() { const c = document.getElementById("chips"); if (c) c.remove(); }
 
-function errorText(status) {
-  if (status === 429) return "Hiện có nhiều khách đang hỏi, anh/chị vui lòng thử lại sau ít phút ạ.";
-  if (status === 403) return "Trang này chưa được phép dùng trợ lý. Anh/chị vui lòng liên hệ nhân viên Hanvico ạ.";
-  if (status === 408 || status === 504) return "Phản hồi hơi lâu, anh/chị vui lòng gửi lại câu hỏi giúp em ạ.";
-  return "Xin lỗi anh/chị, đã có lỗi xảy ra. Anh/chị vui lòng thử lại giúp em ạ.";
+function errorText(status, code) {
+  const call = ` Anh/chị cũng có thể gọi hotline ${HOTLINE} để được hỗ trợ ngay ạ.`;
+  if (code === "message_too_long") return "Tin nhắn hơi dài, anh/chị vui lòng gửi ngắn gọn hơn (tối đa 1000 ký tự) giúp em ạ.";
+  if (status === 429) return "Hiện có nhiều khách đang hỏi, anh/chị vui lòng thử lại sau ít phút ạ." + call;
+  if (status === 403) return "Trang này chưa được phép dùng trợ lý." + call;
+  if (status === 408 || status === 504) return "Phản hồi hơi lâu, anh/chị vui lòng gửi lại câu hỏi giúp em ạ." + call;
+  return "Xin lỗi anh/chị, đã có lỗi xảy ra." + call;
 }
 
 async function send() {
@@ -137,7 +148,7 @@ async function send() {
       body: JSON.stringify({ messages: history }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!r.ok) throw { status: r.status };
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw { status: r.status, code: e.error }; }
     const data = await r.json();
     if (!data.reply) throw { status: 502 };
     history.push({ role: "assistant", content: data.reply });
@@ -145,7 +156,7 @@ async function send() {
   } catch (e) {
     console.error(e);
     history.pop(); // the failed question is not kept, so the customer can retype it
-    addRow("bot", errorText(e && e.name === "TimeoutError" ? 408 : e && e.status));
+    addRow("bot", errorText(e && e.name === "TimeoutError" ? 408 : e && e.status, e && e.code));
   } finally {
     typing.remove();
     busy = false; refreshBtn(); input.focus();
@@ -159,7 +170,7 @@ input.addEventListener("keydown", e => {
 });
 sendBtn.addEventListener("click", send);
 
-document.getElementById("headAvatar").innerHTML = avatarHTML();
+setAvatar(document.getElementById("headAvatar"));
 addRow("bot", "Xin chào anh/chị! Em là trợ lý tư vấn của Hanvico, Hanvico ấm áp như lòng mẹ 💙 Em có thể giúp gì cho anh/chị hôm nay ạ?");
 const chips = document.createElement("div");
 chips.className = "chips"; chips.id = "chips";

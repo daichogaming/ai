@@ -10,6 +10,8 @@ const ALLOWED_ORIGINS = [
   "http://localhost:5500",
 ];
 // Hotline / Zalo / email bot đưa cho khách khi cần gặp nhân viên (đang dùng số trong bảng giá Hanvico; sửa nếu khác)
+const MAX_HISTORY = 16;      // how many recent messages the bot remembers
+const MAX_USER_CHARS = 1000; // longest single customer message
 const CONTACT = "Hotline 1800 1211, website hanvico.com.vn";
 
 const BASE_PROMPT = `Bạn là trợ lý tư vấn thân thiện của Hanvico (chăn ga gối đệm). Xưng "em" và gọi khách là "anh/chị" xuyên suốt cuộc trò chuyện.
@@ -41,8 +43,16 @@ const SIZE_ALIASES = {
   "1m2": "120x200 120x190", "1m4": "140x200", "1m5": "150x190", "1m6": "160x200",
   "1m8": "180x200", "2m2": "200x220", "1m": "100x200",
 };
+const PHRASES = [
+  ["ban kem", "mua kem phu kien di kem"],
+  ["goi y kem", "mua kem phu kien di kem"],
+  ["hoan tien", "doi tra tra hang"],
+  ["tra hang", "doi tra hoan tien"],
+];
 function expandQuery(q) {
   let extra = "";
+  const nq = norm(q);
+  for (const [k, v] of PHRASES) if (nq.includes(k)) extra += " " + v;
   for (const t of norm(q).match(/[\p{L}\p{N}]+/gu) || []) if (SIZE_ALIASES[t]) extra += " " + SIZE_ALIASES[t];
   return q + extra;
 }
@@ -99,8 +109,13 @@ function search(query, kDoc = 4, kCat = 4) {
 // remove leftover Markdown so the chat shows clean text
 const clean = t => t
   .replace(/\*\*(.+?)\*\*/gs, "$1")
-  .replace(/^#{1,6}\s*/gm, "")
-  .replace(/^\s*\|?[-:| ]{3,}\|?\s*$/gm, "")
+  .replace(/__(.+?)__/gs, "$1")
+  .replace(/`([^`]+)`/g, "$1")
+  .replace(/^[ \t]*#{1,6}[ \t]*/gm, "")
+  .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$\n?/gm, "")   // table separator lines
+  .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row) =>                                        // table rows -> "- a - b"
+    "- " + row.split("|").map(c => c.trim()).filter(Boolean).join(" - "))
+  .replace(/\n{3,}/g, "\n\n")
   .trim();
 
 // simple per-visitor limit used when the Cloudflare "ratelimits" binding is not set up (approximate: each Worker instance counts separately)
@@ -149,9 +164,12 @@ export default {
     try { body = await req.json(); } catch { return json({ error: "bad_request" }, 400, origin); }
     const safe = (Array.isArray(body?.messages) ? body.messages : [])
       .filter(m => m && typeof m.content === "string" && m.content.trim())
-      .slice(-10)
-      .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content.slice(0, 1000) }));
+      .slice(-MAX_HISTORY)
+      .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content }));
     if (!safe.length || safe[safe.length - 1].role !== "user") return json({ error: "bad_request" }, 400, origin);
+    // a customer message that is too long is rejected with a clear error instead of being cut without notice
+    if (safe.some(m => m.role === "user" && m.content.length > MAX_USER_CHARS)) return json({ error: "message_too_long" }, 400, origin);
+    for (const m of safe) if (m.role === "assistant") m.content = m.content.slice(0, 3000); // our own earlier replies
 
     // find the chunks that match the customer's last 2 questions
     const query = safe.filter(m => m.role === "user").slice(-2).map(m => m.content).join(" ");
@@ -168,6 +186,8 @@ export default {
         body: JSON.stringify({
           model: "openai/gpt-oss-120b",
           messages: [{ role: "system", content: BASE_PROMPT + docPart }, ...safe],
+          reasoning_effort: "low",       // short customer answers do not need long hidden reasoning
+          max_completion_tokens: 2048,   // generous: reasoning tokens count toward this limit
         }),
         signal: AbortSignal.timeout(25000),
       });
