@@ -111,6 +111,11 @@ const clean = t => t
   .replace(/\*\*(.+?)\*\*/gs, "$1")
   .replace(/__(.+?)__/gs, "$1")
   .replace(/`([^`]+)`/g, "$1")
+  .replace(/~~(.+?)~~/gs, "$1")
+  .replace(/^[ \t]*>[ \t]?/gm, "")                                                          // quote marks
+  .replace(/^([ \t]*)[*•+][ \t]+/gm, "$1- ")                                                // "* item" -> "- item"
+  .replace(/(^|[\s(])\*(?=\S)([^*\n]*?\S)\*(?=$|[\s).,;:!?])/gm, "$1$2")               // *italic* (not 160*200)
+  .replace(/(^|[\s(])_(?=\S)([^_\n]*?\S)_(?=$|[\s).,;:!?])/gm, "$1$2")                   // _italic_
   .replace(/^[ \t]*#{1,6}[ \t]*/gm, "")
   .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$\n?/gm, "")   // table separator lines
   .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row) =>                                        // table rows -> "- a - b"
