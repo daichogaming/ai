@@ -1,6 +1,7 @@
 import KNOWLEDGE from "./knowledge.txt";
 import DOC from "./knowledge3.txt";
 import CATALOG from "./catalog.txt";
+import SHOPS from "./knowledge4.txt";
 
 // ===== CẤU HÌNH =====
 // Chỉ các trang này được gọi chatbot (thêm tên miền riêng của bạn nếu có)
@@ -23,6 +24,7 @@ Không nói đệm chữa được bệnh; chỉ nói hỗ trợ nâng đỡ và
 Khi báo giá, nêu rõ tên sản phẩm, kích thước và giá.
 Khi khách nêu ngân sách và kích thước giường, gợi ý 2–3 mẫu phù hợp kèm giá niêm yết. Khi khách chê đắt, ghi nhận ý kiến, nêu giá trị của sản phẩm (bảo hành, chất liệu, nằm thử), đề xuất mẫu trong ngân sách; không tự giảm giá.
 Sản phẩm đã ngừng sản xuất thì nói rõ hiện không còn kinh doanh và gợi ý mẫu thay thế.
+Khi khách hỏi địa chỉ showroom: chỉ dùng danh sách trong mục THÔNG TIN SHOWROOM, nêu địa chỉ và số điện thoại. Thành phố có nhiều showroom (như Hà Nội) thì hỏi khách khu vực hoặc quận, hoặc liệt kê tối đa 5 địa chỉ. Không tự nêu giờ mở cửa. Tỉnh, thành phố không có trong danh sách thì nói chưa có showroom ở đó và mời khách gọi hotline.
 
 THÔNG TIN CÔNG TY:
 ${KNOWLEDGE}`;
@@ -87,6 +89,33 @@ const CHUNK_TOKENS = CHUNKS.map(c => new Set(tokens(c.text)));
 const DF = new Map();
 CHUNK_TOKENS.forEach(set => set.forEach(t => DF.set(t, (DF.get(t) || 0) + 1)));
 const N = CHUNKS.length;
+
+// ---- showrooms (knowledge4.txt): one block per city, added only when the question is about where to buy or how to reach Hanvico ----
+const SHOP_BLOCKS = SHOPS.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+const SHOP_OVERVIEW = SHOP_BLOCKS.filter(b => b.startsWith("HỆ THỐNG SHOWROOM"));
+const SHOP_HQ = SHOP_BLOCKS.filter(b => b.startsWith("TRỤ SỞ"));
+const SHOP_CITY = SHOP_BLOCKS.filter(b => b.startsWith("SHOWROOM HANVICO TẠI"));
+// words customers use for each city (accent-free); the first word must appear in the city block's title
+const CITY_KEYS = [
+  ["ha noi", "hn"], ["hai phong"], ["quang ninh", "ha long"], ["thanh hoa"], ["nghe an", "vinh"], ["ha tinh"],
+  ["quang binh", "dong hoi"], ["hue"], ["da nang", "hoi an"], ["nha trang"], ["da lat", "dalat"],
+  ["buon ma thuot", "buon me thuot", "bmt"], ["ho chi minh", "sai gon", "saigon", "hcm", "tphcm", "tp hcm"],
+  ["vung tau"], ["phu quoc"],
+];
+const SHOP_WORDS = /(^|[^a-z0-9])(showroom|cua hang|dai ly|dia chi|chi nhanh|diem ban|o dau|noi nao|mua o|mua tai|nam thu|den xem|xem hang|gan nha|gan day|gan toi|so dien thoai|sdt|lien he|hotline|tru so|van phong|email|website|fax)([^a-z0-9]|$)/;
+const hasWord = (nq, w) => new RegExp("(^|[^a-z0-9])" + w + "([^a-z0-9]|$)").test(nq);
+function shopInfo(query) {
+  const nq = norm(query).replace(/[.,;:!?()]/g, " ");
+  const cities = [];
+  for (const keys of CITY_KEYS) {
+    if (!keys.some(k => hasWord(nq, k))) continue;
+    const block = SHOP_CITY.find(b => norm(b.split("\n")[0]).includes(keys[0]));
+    if (block && !cities.includes(block)) cities.push(block);
+  }
+  if (cities.length) return cities.slice(0, 3);
+  if (SHOP_WORDS.test(nq)) return [...SHOP_OVERVIEW, ...SHOP_HQ];
+  return [];
+}
 
 function search(query, kDoc = 4, kCat = 4) {
   const q = new Set(tokens(expandQuery(query)));
@@ -179,9 +208,12 @@ export default {
     // find the chunks that match the customer's last 2 questions
     const query = safe.filter(m => m.role === "user").slice(-2).map(m => m.content).join(" ");
     const found = search(query);
-    const docPart = found.length
+    const shops = shopInfo(query);
+    const docPart = (found.length
       ? "\n\nTHÔNG TIN LIÊN QUAN (tài liệu và bảng giá):\n" + found.join("\n---\n")
-      : "";
+      : "") + (shops.length
+      ? "\n\nTHÔNG TIN SHOWROOM:\n" + shops.join("\n---\n")
+      : "");
 
     let r;
     try {
